@@ -12,7 +12,7 @@ import re
 import sqlite3
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, NamedTuple, Optional
+from typing import TYPE_CHECKING, Any, NamedTuple, Optional
 
 from .graph import GraphStore, _sanitize_name, identifier_words
 from .migrations import (
@@ -24,6 +24,9 @@ from .migrations import (
     ensure_nodes_fts_state,
 )
 from .parser import is_test_file, normalize_file_path
+
+if TYPE_CHECKING:
+    from .embeddings import QueryEmbedding
 
 logger = logging.getLogger(__name__)
 
@@ -832,6 +835,7 @@ def _embedding_search(
     model: str | None = None,
     provider: str | None = None,
     kind: str | None = None,
+    query_embedding: QueryEmbedding | None = None,
 ) -> list[tuple[int, float]]:
     """Run a vector similarity search using the embedding store.
 
@@ -851,6 +855,9 @@ def _embedding_search(
 
     try:
         emb_store = EmbeddingStore(store.db_path, provider=provider, model=model)
+        # Passed only when there is one, so a store written against the earlier
+        # ``search`` signature still works.
+        shared = {} if query_embedding is None else {"query_embedding": query_embedding}
         try:
             if not emb_store.available or emb_store.count() == 0:
                 return []
@@ -864,11 +871,11 @@ def _embedding_search(
                 }
                 results = [
                     hit
-                    for hit in emb_store.search(query, limit=emb_store.count())
+                    for hit in emb_store.search(query, limit=emb_store.count(), **shared)
                     if hit[0] in of_kind
                 ][:limit]
             else:
-                results = emb_store.search(query, limit=limit)
+                results = emb_store.search(query, limit=limit, **shared)
             # Map qualified names back to node IDs
             id_scores: list[tuple[int, float]] = []
             for qn, score in results:
@@ -1008,6 +1015,7 @@ def hybrid_search(
     _out_mode: Optional[list[str]] = None,
     repo_root: Optional[str | Path] = None,
     _out_ids: Optional[list[int]] = None,
+    query_embedding: Optional[QueryEmbedding] = None,
 ) -> list[dict[str, Any]]:
     """Hybrid search combining FTS5 BM25 and vector embeddings via RRF.
 
@@ -1055,8 +1063,12 @@ def hybrid_search(
         logger.warning("FTS5 unavailable, will use fallback: %s", e)
 
     # Try embedding search
+    # The holder is passed only when there is one, so a replacement for
+    # ``_embedding_search`` written against its earlier signature still works.
+    shared = {} if query_embedding is None else {"query_embedding": query_embedding}
     emb_results = _embedding_search(
         store, query, limit=fetch_limit, model=model, provider=provider, kind=kind,
+        **shared,
     )
 
     # JSON rows rank below code (``_JSON_RANK_PENALTY``), so they must not use

@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [2.4.0.1.post1] - 2026-12-24 (fork build)
+
+Fork-only release on top of 2.4.0.1. The numpy scan of 2.3.9.post1 is gone:
+2.4.0 scores stored vectors with numpy itself.
+
+- `cross_repo_search_tool` embeds the query once for all repositories
+  (`QueryEmbedding`), not once per repository.
+- `CRG_VECTOR_CACHE_ENTRIES` sets how many stores `CRG_VECTOR_CACHE=1` keeps
+  decoded (default 4), so a server that searches a whole registry can keep
+  one entry per repository.
+
 ## [2.4.0.1] - 2026-12-15
 
 A new `doctor` command shows every copy of code-review-graph you have, which

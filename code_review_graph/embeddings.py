@@ -1351,6 +1351,45 @@ def _node_to_text(node: GraphNode) -> str:
     return " ".join(parts)
 
 
+class QueryEmbedding:
+    """One query's vector per provider, embedded at most once.
+
+    A search over many stores would otherwise run the model on the same
+    text once per store. Vectors are kept by provider name because that name
+    is what ties a query vector to the stored vectors it may be compared with.
+    A failed embedding is not remembered, so the next store tries again as it
+    did before.
+    """
+
+    def __init__(self, query: str) -> None:
+        self.query = query
+        self._lock = threading.Lock()
+        self._vectors: dict[str, list[float]] = {}
+
+    def vector_for(self, provider: EmbeddingProvider) -> list[float]:
+        name = provider.name
+        with self._lock:
+            cached = self._vectors.get(name)
+            if cached is None:
+                cached = provider.embed_query(self.query)
+                self._vectors[name] = cached
+        return cached
+
+
+def _vector_cache_max_entries(default: int) -> int:
+    """``CRG_VECTOR_CACHE_ENTRIES`` as a positive number, else *default*.
+
+    A server that searches a whole registry needs one entry per repository,
+    or every cross-repo search decodes most stores again.
+    """
+    raw = os.environ.get("CRG_VECTOR_CACHE_ENTRIES", "").strip()
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
 class EmbeddingStore:
     """Manages vector embeddings for graph nodes in SQLite."""
 
@@ -1465,8 +1504,16 @@ class EmbeddingStore:
                 sim = _cosine_similarity(query_vec, vec)
                 yield (row["qualified_name"], sim)
 
-    def search(self, query: str, limit: int = 20) -> list[tuple[str, float]]:
+    def search(
+        self,
+        query: str,
+        limit: int = 20,
+        query_embedding: QueryEmbedding | None = None,
+    ) -> list[tuple[str, float]]:
         """Search for nodes by semantic similarity.
+
+        ``query_embedding`` lets a caller that searches several stores embed
+        the query once; it is ignored unless it was made for ``query``.
 
         Every stored vector of the current provider is scored against the
         query. With numpy installed (the ``embeddings`` extra pulls it in),
@@ -1491,7 +1538,10 @@ class EmbeddingStore:
         # this one, nothing can match, so the model is not loaded at all.
         if not self.has_vectors_for(provider_name):
             return []
-        query_vec = self.provider.embed_query(query)
+        if query_embedding is not None and query_embedding.query == query:
+            query_vec = query_embedding.vector_for(self.provider)
+        else:
+            query_vec = self.provider.embed_query(query)
 
         try:
             import numpy as np
@@ -1614,7 +1664,8 @@ class EmbeddingStore:
                 entry = (token, *self._load_vectors(provider_name, dims))
             cls._vector_cache[key] = entry  # most recently used goes last
 
-            while len(cls._vector_cache) > cls._VECTOR_CACHE_MAX_ENTRIES:
+            max_entries = _vector_cache_max_entries(cls._VECTOR_CACHE_MAX_ENTRIES)
+            while len(cls._vector_cache) > max_entries:
                 evicted = next(iter(cls._vector_cache))
                 del cls._vector_cache[evicted]
                 if all(other[0] != evicted[0] for other in cls._vector_cache):
